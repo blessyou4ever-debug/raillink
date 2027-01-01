@@ -1,7 +1,7 @@
 // 기차환승 PWA service worker: network-first for the shell, cache fallback.
 // API calls go to the proxy origin and are not cached here.
-const CACHE = "raillink-v1";
-const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg", "./icon-192.png", "./icon-512.png"];
+const CACHE = "gichahwanseung-v2";
+const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

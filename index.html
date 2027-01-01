@@ -366,6 +366,26 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     return list;
   }
   function candidateOptions(){return candidateOptionsFor(depName,arrName);}
+  function twoTransferPairs(depInput,arrInput){
+    const dep=canonicalStation(depInput), arr=canonicalStation(arrInput), pairs=ROUTES.pairs, out=[];
+    for(const [a,first] of Object.entries(pairs[dep]||{})){
+      if(a===dep||a===arr)continue;
+      const stA=STATIONS.find(x=>canonicalStation(x.n)===a);
+      if(!stA||!stA.id)continue;
+      for(const [b,mid] of Object.entries(pairs[a]||{})){
+        if(b===dep||b===arr||b===a)continue;
+        const last=pairs[b]&&pairs[b][arr];
+        if(!last)continue;
+        const stB=STATIONS.find(x=>canonicalStation(x.n)===b);
+        if(!stB||!stB.id)continue;
+        out.push({via1:stA.n,via2:stB.n,ride:first[0]+mid[0]+last[0],frequency:Math.min(first[1],mid[1],last[1])});
+      }
+    }
+    out.sort((x,y)=>x.ride-y.ride||y.frequency-x.frequency);
+    if(!out.length)return out;
+    const limit=Math.max(out[0].ride+90,out[0].ride*1.5);
+    return out.filter(x=>x.ride<=limit).slice(0,12);
+  }
   function getRecommendedVias(){
     const list=candidateOptions();
     if(!list.length)return getFallbackVias();
@@ -438,7 +458,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   let isSynced = false;
   let modalMode = "dep";
   let savedScrollY = 0;
-  let directs = [], transfers = [];
+  let directs = [], transfers = [], transfers2 = [];
   let resultContext = null;
   let showDetours = false;
   let searchInProgress = false;
@@ -742,14 +762,19 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   async function callApi(opName, params){
     const q = Object.entries(params).map(([k,v])=>`${k}=${encodeURIComponent(v)}`).join("&");
     const url = `${PROXY_BASE}/api/${opName}?_type=json&numOfRows=500&pageNo=1${q?'&'+q:''}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    let txt;
-    try {
-      const res = await fetch(url, {signal:controller.signal});
-      if(!res.ok) throw new Error(`HTTP ${res.status}`);
-      txt = (await res.text()).trim();
-    } finally { clearTimeout(timer); }
+    let txt, lastErr;
+    for(let attempt=0;attempt<3;attempt++){
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const res = await fetch(url, {signal:controller.signal});
+        if(!res.ok) throw new Error(`HTTP ${res.status}`);
+        txt = (await res.text()).trim();
+        lastErr=null;break;
+      } catch(e){ lastErr=e; if(attempt<2)await new Promise(r=>setTimeout(r,800*(attempt+1))); }
+      finally { clearTimeout(timer); }
+    }
+    if(lastErr)throw lastErr;
 
     if(txt.startsWith("<")){
       const authMsg = txt.match(/<returnAuthMsg>([^<]+)<\/returnAuthMsg>/)?.[1];
@@ -856,9 +881,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     clearTimeout(autoSearchTimer);
     $("btnSearch").disabled=true;
     $("btnSearch").textContent="⏳ 실제 연결편 확인 중...";
-    directs=[];transfers=[];showDetours=false;viaResultStats=new Map();lastViaDetourSignature='';
+    directs=[];transfers=[];transfers2=[];showDetours=false;viaResultStats=new Map();lastViaDetourSignature='';
     const snapshot=currentInputSnapshot();
-    const ctx={dep:depName,arr:arrName,date:$("inpDate").value,vias:[...vias],errors:[],checked:[],complete:false};
+    const ctx={dep:depName,arr:arrName,date:$("inpDate").value,vias:[...vias],errors:[],checked:[],complete:false,twoChecked:false,twoPairs:[]};
     resultContext=ctx;$("resBox").innerHTML='';clearStale();
     try {
       if(!/^\d{4}-\d{2}-\d{2}$/.test(ctx.date))throw new Error('출발일을 선택해주세요.');
@@ -897,6 +922,40 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             ctx.checked.push({name:via.n,count,ok:true});
           } catch(e){ctx.checked.push({name:via.n,count:0,ok:false});ctx.errors.push(via.n+' 조회 실패');}
         }));
+      }
+      const afterMin=getSelectedAfterMinutes();
+      if(!transfers.some(x=>x.t1.dm>=afterMin)){
+        const pairList=twoTransferPairs(ctx.dep,ctx.arr);
+        ctx.twoChecked=true;ctx.twoPairs=pairList;
+        const nextYmd=isoDay(dateNumber(ctx.date)+1).replace(/-/g,'');
+        async function segment(fromId,toId,prev,baseLabel){
+          let list=await trains(fromId,toId,ymd,baseLabel);
+          if(prev&&prev.some(t=>t.am+180>1440)){
+            try{const next=await trains(fromId,toId,nextYmd,baseLabel+' 익일');list=list.concat(next.map(t=>({...t,dm:t.dm+1440,am:t.am+1440})));}
+            catch(e){ctx.errors.push(baseLabel+' 익일 조회 실패');}
+          }
+          return list;
+        }
+        for(let i=0;i<pairList.length;i+=3){
+          setMsg('warn',`⏳ 1회 환승이 없어 2회 환승 확인 중 (${Math.min(i+3,pairList.length)}/${pairList.length})`);
+          await Promise.all(pairList.slice(i,i+3).map(async pair=>{
+            try{
+              const a=findStation(pair.via1),b=findStation(pair.via2);
+              const L1=await segment(dep.id,a.id,null,'2회 1구간');
+              const L2=await segment(a.id,b.id,L1,'2회 2구간');
+              const L3=await segment(b.id,arr.id,L2,'2회 3구간');
+              for(const t1 of L1)for(const t2 of L2){
+                const w1=t2.dm-t1.am;
+                if(w1<1||w1>180||formatTrainNo(t1.no)===formatTrainNo(t2.no))continue;
+                for(const t3 of L3){
+                  const w2=t3.dm-t2.am,total=t3.am-t1.dm;
+                  if(w2>=1&&w2<=180&&total>0&&formatTrainNo(t2.no)!==formatTrainNo(t3.no))
+                    transfers2.push({via1:pair.via1,via2:pair.via2,t1,t2,t3,w1,w2,tot:total});
+                }
+              }
+            }catch(e){ctx.errors.push(pair.via1+'·'+pair.via2+' 2회 환승 조회 실패');}
+          }));
+        }
       }
       ctx.complete=true;render();
     } catch(e){ctx.complete=true;ctx.fatal=e.message;render();}
@@ -1182,6 +1241,24 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return rep;
     });
   }
+  function mergeTransfers2(list){
+    const exact=new Map();
+    for(const x of list){
+      if(!(x.tot>0)||x.w1<1||x.w2<1)continue;
+      const key=[x.via1,x.via2,x.t1.type,x.t1.dm,x.t1.am,x.t2.type,x.t2.dm,x.t2.am,x.t3.type,x.t3.dm,x.t3.am].join('|');
+      if(!exact.has(key))exact.set(key,{...x});
+    }
+    const grouped=new Map();
+    for(const x of exact.values()){
+      const key=[x.t1.no,x.t1.dm,x.t2.no,x.t3.no,x.t3.am].join('|');
+      if(!grouped.has(key))grouped.set(key,[]);
+      grouped.get(key).push(x);
+    }
+    return [...grouped.values()].map(items=>{
+      const sorted=[...items].sort((a,b)=>(a.w1+a.w2)-(b.w1+b.w2));
+      return {...sorted[0],altPairs:sorted.slice(1).map(x=>({via1:x.via1,via2:x.via2,w1:x.w1,w2:x.w2}))};
+    });
+  }
   function annotateDetours(fDir,fTr,ctx){
     const durations=[...fDir.map(d=>d.am-d.dm),...fTr.map(x=>x.tot)].filter(x=>x>0);
     const fastest=durations.length?Math.min(...durations):null;
@@ -1192,10 +1269,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
     return fastest;
   }
-  function recommendationHTML(fDir,fTr,ctx){
-    const routes=[...fDir.map(t=>({via:null,t1:t,t2:t,tot:t.am-t.dm,w:null})),...fTr];
+  function recommendationHTML(fDir,fTr,ctx,fTr2=[]){
+    const routes=[...fDir.map(t=>({via:null,t1:t,t2:t,tot:t.am-t.dm,w:null})),...fTr,...fTr2.map(x=>({...x,via:x.via1+'·'+x.via2,t2:x.t3,w:Math.min(x.w1,x.w2)}))];
     routes.sort(routeOrder);
-    const fastest=routes[0], comfortable=[...fTr].filter(x=>x.w>=15).sort(routeOrder)[0];
+    const fastest=routes[0], comfortable=[...fTr.filter(x=>x.w>=15),...fTr2.filter(x=>x.w1>=15&&x.w2>=15).map(x=>({...x,via:x.via1+'·'+x.via2,t2:x.t3,w:Math.min(x.w1,x.w2)}))].sort(routeOrder)[0];
     const samePick=fastest&&comfortable&&fastest.via===comfortable.via&&fastest.t1.no===comfortable.t1.no&&fastest.t2.no===comfortable.t2.no&&fastest.t1.dm===comfortable.t1.dm;
     const card=(label,r)=>`<div class="route-pick"><b>${label}</b>${r?`<strong>${clockLabel(r.t2.at,r.t2.am)} 도착</strong><span>${r.via?escapeText(r.via)+' 환승':'직통'} · ${clockLabel(r.t1.dt,r.t1.dm)} 출발 · 총 ${r.tot}분</span><small>${r.via?`${r.w}분 대기${r.w<SHORT_TRANSFER_MIN?' · 짧은 환승, 이동시간 주의':''}`:'환승 없이 이동'}${r.detour?' · 우회':''}${r.direction?' · '+escapeText(r.direction):''}</small>`:'<span>현재 조건에 맞는 경로 없음</span>'}</div>`;
     let h=`<div class="card"><div class="title">실제 연결편 추천</div><div class="route-picks">${samePick?card('가장 빨리 도착 · 환승 여유 15분 이상',fastest):card('가장 빨리 도착',fastest)+card('환승 여유 15분 이상',comfortable)}</div>`;
@@ -1233,7 +1310,20 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const fDir = mergeDirects(directs.filter(d => d.dm >= afterMin));
     const rawTr = transfers.filter(x => x.t1.dm >= afterMin && x.w >= minW && x.w <= maxW && (!u15 || x.w < 15));
     const fTr = mergeTransfers(rawTr);
+    const rawTr2 = transfers2.filter(x => x.t1.dm >= afterMin && x.w1 >= minW && x.w1 <= maxW && x.w2 >= minW && x.w2 <= maxW && (!u15 || (x.w1 < 15 && x.w2 < 15)));
+    const fTr2 = mergeTransfers2(rawTr2);
     annotateDetours(fDir,fTr,ctx);
+    {
+      const durations=[...fDir.map(d=>d.am-d.dm),...fTr.map(x=>x.tot),...fTr2.map(x=>x.tot)].filter(x=>x>0);
+      const fastest=durations.length?Math.min(...durations):null;
+      for(const x of fTr2){
+        x.direction=directionFlagForVia(x.via1,ctx.dep,ctx.arr)||directionFlagForVia(x.via2,ctx.dep,ctx.arr);
+        x.detour=isDetourDuration(x.tot,fastest)||!!x.direction;
+      }
+    }
+    const normalTr2=fTr2.filter(x=>!x.detour), detourTr2=fTr2.filter(x=>x.detour);
+    const onlyDetours2=!fDir.length&&!fTr.length&&!normalTr2.length&&detourTr2.length>0;
+    const visibleTr2=(showDetours||onlyDetours2)?fTr2:normalTr2;
     const normalTr=fTr.filter(x=>!x.detour), detourTr=fTr.filter(x=>x.detour);
     const onlyDetours=!fDir.length&&!normalTr.length&&detourTr.length>0;
     const visibleTr=(showDetours||onlyDetours)?fTr:normalTr;
@@ -1251,10 +1341,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const sorting=$("routeSort").value;
     fDir.sort((a,b)=>sorting==='duration'?((a.am-a.dm)-(b.am-b.dm)||a.am-b.am):sorting==='departure'?a.dm-b.dm:a.am-b.am);
     visibleTr.sort((a,b)=>sorting==='duration'?(a.tot-b.tot||routeOrder(a,b)):sorting==='departure'?(a.t1.dm-b.t1.dm||routeOrder(a,b)):sorting==='wait'?(a.w-b.w||routeOrder(a,b)):routeOrder(a,b));
+    visibleTr2.sort((a,b)=>sorting==='duration'?(a.tot-b.tot||a.t3.am-b.t3.am):sorting==='departure'?(a.t1.dm-b.t1.dm||a.t3.am-b.t3.am):sorting==='wait'?((a.w1+a.w2)-(b.w1+b.w2)||a.t3.am-b.t3.am):(a.t3.am-b.t3.am||a.tot-b.tot));
     if(ctx.complete){
       const issues=ctx.errors.length?' · '+ctx.errors.join(' / '):'';
       const hidden=detourTr.length&&!showDetours&&!onlyDetours?` · 우회 ${detourTr.length}건 숨김`:'';
-      setMsg(ctx.fatal?'err':ctx.errors.length?'warn':'ok',ctx.fatal?escapeText(ctx.fatal):`[${afterTxt} 이후] 직통 ${fDir.length}편 / 환승 ${visibleTr.length}건${hidden}${escapeText(issues)}`);
+      setMsg(ctx.fatal?'err':ctx.errors.length?'warn':'ok',ctx.fatal?escapeText(ctx.fatal):`[${afterTxt} 이후] 직통 ${fDir.length}편 / 환승 ${visibleTr.length}건${ctx.twoChecked?` / 2회 환승 ${visibleTr2.length}건`:''}${hidden}${escapeText(issues)}`);
     }
 
     const dhFirstSeen=new Set(), dhLastSeen=new Set();
@@ -1275,7 +1366,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return (byVia.get(x.via)||[]).find(y=>y!==x&&y.t2.dm>x.t2.dm&&y.t1.dm>=x.t1.dm);
     }
 
-    let h = `<p style="margin:8px 0;color:#475569">${esc(ctx.date)} 조회 결과 · 계획 시간표 기준 · 지연/운휴 미반영 · 동해선 2026.09.01 시행</p>${recommendationHTML(fDir,recommendationTr,ctx)}<div class="card"><div class="title"><span>🚄 직통 열차 (${esc(ctx.dep)} ➔ ${esc(ctx.arr)} · ${afterTxt} 이후)</span><span>${fDir.length}편</span></div>`;
+    let h = `<p style="margin:8px 0;color:#475569">${esc(ctx.date)} 조회 결과 · 계획 시간표 기준 · 지연/운휴 미반영 · 동해선 2026.09.01 시행</p>${recommendationHTML(fDir,recommendationTr,ctx,visibleTr2)}<div class="card"><div class="title"><span>🚄 직통 열차 (${esc(ctx.dep)} ➔ ${esc(ctx.arr)} · ${afterTxt} 이후)</span><span>${fDir.length}편</span></div>`;
     if(!fDir.length) h += `<p style="color:#64748b">${afterTxt} 이후 직통 운행 열차가 없습니다 (0편).</p>`;
     fDir.forEach(d=>{
       h += `<div class="res-item"><div class="row"><span class="pill">${esc(d.type)} ${esc(formatTrainNo(d.no))}</span><b>${clockLabel(d.dt,d.dm)} ➔ ${clockLabel(d.at,d.am)}</b><span>${d.fare.toLocaleString()}원</span></div>${dhOnce(d,d)}</div>`;
@@ -1301,6 +1392,27 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       </div>`;
     });
     h += `</div>`;
+    if(ctx.twoChecked){
+      h += `<div class="card"><div class="title"><span>🔁 2회 환승 결과 (1회 환승 없음 · ${afterTxt} 이후 출발)</span><span style="color:#e11d48">${visibleTr2.length}건</span></div>`;
+      if(detourTr2.length&&!onlyDetours2)h+=`<button type="button" class="detour-toggle" data-detour-toggle="1">${showDetours?'우회 경로 숨기기':`우회 경로 ${detourTr2.length}건 보기`}</button>`;
+      if(onlyDetours2)h+=`<p style="color:#9a3412;font-weight:800">정상 범위 경로가 없어 우회 경로를 배지와 함께 표시합니다.</p>`;
+      if(!visibleTr2.length)h+=`<p style="color:#64748b">${afterTxt} 이후 조건에 맞는 2회 환승 조합이 없습니다.</p>${recoveryHTML()}`;
+      visibleTr2.forEach(x=>{
+        const waitTag=(w,via)=>w<SHORT_TRANSFER_MIN?`<span class="badge short">⚠️ ${esc(via)} ${w}분 짧은 환승</span>`:w<15?`🔥 ${esc(via)} ${w}분 환승`:`${esc(via)} ${w}분 대기`;
+        h += `<div class="res-item ${x.detour?'detour':''}">
+          <div class="row" style="border-bottom:1px dashed #cbd5e1;padding-bottom:5px;margin-bottom:5px">
+            <b>[${esc(x.via1)} · ${esc(x.via2)} 환승] 총 ${Math.floor(x.tot/60)}시간 ${x.tot%60}분 ${x.detour?'<span class="badge detour">우회</span>':''} ${x.direction?`<span class="badge opposite">${esc(x.direction)}</span>`:''}</b>
+            <span style="color:#e11d48;font-weight:800;font-size:12px">${waitTag(x.w1,x.via1)} · ${waitTag(x.w2,x.via2)}</span>
+          </div>
+          <div class="row"><span class="pill">${esc(x.t1.type)} ${esc(formatTrainNo(x.t1.no))}</span><b>1구간: ${clockLabel(x.t1.dt,x.t1.dm)} (${esc(ctx.dep)}) ➔ ${clockLabel(x.t1.at,x.t1.am)} (${esc(x.via1)})</b></div>
+          <div class="row"><span class="pill" style="background:#fef3c7;color:#b45309">${esc(x.t2.type)} ${esc(formatTrainNo(x.t2.no))}</span><b>2구간: ${clockLabel(x.t2.dt,x.t2.dm)} (${esc(x.via1)}) ➔ ${clockLabel(x.t2.at,x.t2.am)} (${esc(x.via2)})</b></div>
+          <div class="row"><span class="pill" style="background:#dcfce7;color:#166534">${esc(x.t3.type)} ${esc(formatTrainNo(x.t3.no))}</span><b>3구간: ${clockLabel(x.t3.dt,x.t3.dm)} (${esc(x.via2)}) ➔ ${clockLabel(x.t3.at,x.t3.am)} (${esc(ctx.arr)})</b></div>
+          ${x.altPairs&&x.altPairs.length?`<details class="alt-vias"><summary>같은 열차 조합의 다른 환승역 쌍 ${x.altPairs.length}곳</summary>${x.altPairs.map(a=>`<div>${esc(a.via1)} · ${esc(a.via2)} 환승 · ${a.w1}분 · ${a.w2}분 대기</div>`).join('')}</details>`:''}
+          ${dhOnce(x.t1,x.t3)}
+        </div>`;
+      });
+      h += `</div>`;
+    }
     $("resBox").innerHTML = h;
   }
 

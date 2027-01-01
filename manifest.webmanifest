@@ -1,6 +1,6 @@
 {
-  "name": "RailLink 기차 환승 조회",
-  "short_name": "RailLink",
+  "name": "기차환승",
+  "short_name": "기차환승",
   "description": "기차 환승 조회 (동해선 전동열차 연결 포함)",
   "lang": "ko",
   "start_url": ".",

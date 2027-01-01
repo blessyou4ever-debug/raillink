@@ -1,10 +1,10 @@
-# RailLink PWA + 프록시
+# 기차환승 PWA + 프록시
 
 공공데이터포털 API 키를 프론트엔드에서 제거하고 Cloudflare Workers 프록시 비밀값으로 옮긴 버전.
 
 ## 구성
 
-- `index.html` — RailLink 본체 (키 없음, 프록시만 호출)
+- `index.html` — 기차환승 본체 (키 없음, 프록시만 호출)
 - `manifest.webmanifest`, `icon.svg`, `icon-192.png`, `icon-512.png`, `sw.js` — PWA 패키지
 - `worker.js` — Cloudflare Workers 프록시 (GitHub 레포에는 올리지 않아도 됨)
 

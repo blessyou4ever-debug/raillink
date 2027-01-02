@@ -928,8 +928,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }));
       }
       const afterMin=getSelectedAfterMinutes();
-      if(!transfers.some(x=>x.t1.dm>=afterMin)){
-        const pairList=twoTransferPairs(ctx.dep,ctx.arr);
+      const pairList=twoTransferPairs(ctx.dep,ctx.arr);
+      const usableTransfers=transfers.filter(x=>x.t1.dm>=afterMin);
+      const bestOne=usableTransfers.length?Math.min(...usableTransfers.map(x=>x.tot)):Infinity;
+      // A lone detour 1-transfer (e.g. via Seoul) must not block a far shorter 2-transfer route.
+      const detourOnly=pairList.length && bestOne>pairList[0].ride+60;
+      if(!usableTransfers.length || detourOnly){
         ctx.twoChecked=true;ctx.twoPairs=pairList;
         const nextYmd=isoDay(dateNumber(ctx.date)+1).replace(/-/g,'');
         async function segment(fromId,toId,prev,baseLabel){
@@ -941,7 +945,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           return list;
         }
         for(let i=0;i<pairList.length;i+=3){
-          setMsg('warn',`⏳ 1회 환승이 없어 2회 환승 확인 중 (${Math.min(i+3,pairList.length)}/${pairList.length})`);
+          setMsg('warn',`⏳ 2회 환승 확인 중 (${Math.min(i+3,pairList.length)}/${pairList.length})`);
           await Promise.all(pairList.slice(i,i+3).map(async pair=>{
             try{
               const a=findStation(pair.via1),b=findStation(pair.via2);

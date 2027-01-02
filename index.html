@@ -440,7 +440,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     let reason='주요 환승역';
     if(opt){
       if(plannedDetour)reason=`우회 가능 · 계획 이동 ${Math.round(opt.ride)}분`;
-      else if(idx===0)reason='계획 이동시간 가장 짧음';
+      else if(idx===0){const pairs=twoTransferPairs(depName,arrName);reason=pairs.length&&opt.ride>pairs[0].ride+60?'1회 환승 중 가장 짧음 · 2회 환승이 더 빠름':'계획 이동시간 가장 짧음';}
       else if(opt.frequency>=50)reason='연결편 많음';
       else if(idx<3)reason='빠른 도착 후보';
       else reason='대안 경로';
@@ -662,9 +662,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     $("viaBox").innerHTML=primary.map(chip).join('');
     $("otherViaBox").innerHTML=others.map(chip).join('') || '<span style="color:#64748b">추가 후보가 없습니다. 역 검색으로 직접 추가할 수 있습니다.</span>';
     const directText=extraViaCandidates.length?` · 직접 추가 ${extraViaCandidates.length}개`:'';
-    $("viaHint").textContent=candidateOptions().length
+    const pairs=twoTransferPairs(depName,arrName);
+    const oneBest=candidateOptions()[0];
+    const twoNote=pairs.length&&(!oneBest||oneBest.ride>pairs[0].ride+60)
+      ? ` 조회하면 2회 환승(${pairs[0].via1}·${pairs[0].via2} 등)도 함께 찾습니다.`:'';
+    $("viaHint").textContent=(candidateOptions().length
       ? `공식 시간표 연결 정보를 바탕으로 ${rec.length}개 후보를 자동 선정했습니다. 현재 ${vias.length}개 선택${directText}. 조회 후 실제 연결편으로 추천합니다.`
-      : `이 구간의 연결 정보가 부족해 주요 환승역을 후보로 표시합니다. 현재 ${vias.length}개 선택${directText}. 실제 연결 여부는 조회 후 확인합니다.`;
+      : `이 구간의 연결 정보가 부족해 주요 환승역을 후보로 표시합니다. 현재 ${vias.length}개 선택${directText}. 실제 연결 여부는 조회 후 확인합니다.`)+twoNote;
     for(const box of [$("viaBox"),$("otherViaBox")])box.querySelectorAll('[data-name]').forEach(el=>{
       el.onclick=()=>{const n=el.getAttribute('data-name');vias=vias.includes(n)?vias.filter(x=>x!==n):[...vias,n];renderViaChips();markResultsStale();};
     });
